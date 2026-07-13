@@ -1,207 +1,514 @@
-/**
- * ==========================================================================
- *  WEB APP DE CARGA DE MOVIMIENTOS - "Finanzas Try-Uber-Hotel"
- * ==========================================================================
- * Cómo instalar:
- *  1. Abrí la planilla "Finanzas Try-Uber-Hotel".
- *  2. Extensiones > Apps Script.
- *  3. Si ya tenés un archivo Codigo.gs con otras funciones, podés pegar esto
- *     en un archivo NUEVO (Archivo > Nuevo > Script) para no pisar nada.
- *  4. Creá también el archivo Index.html (Archivo > Nuevo > Html) y pegá el
- *     contenido de Index.html que te mandé junto con este archivo.
- *  5. Implementar > Nueva implementación > Tipo: Aplicación web.
- *     - Ejecutar como: Yo (tu cuenta).
- *     - Quién tiene acceso: elegí "Cualquier usuario con el enlace" (o
- *       restringilo a tu organización) para que los socios puedan entrar
- *       sin loguearse con una cuenta de Google autorizada individualmente.
- *  6. Te va a dar una URL — esa es el link que le pasás a los socios y a tu
- *     novia para cargar movimientos desde el celular.
- *
- * IMPORTANTE sobre la columna oculta "Monto Firmado" (columna H):
- *  Este script escribe SIEMPRE en una fila específica dentro del rango
- *  reservado (fila 2 a 500), nunca usa appendRow(). Esto es a propósito:
- *  la columna H ya tiene fórmulas precargadas hasta la fila 500 (para que
- *  el signo se calcule solo), y appendRow() se confunde con esas fórmulas
- *  y termina escribiendo mucho más abajo de lo que corresponde. Por eso
- *  buscamos la próxima fila libre mirando SOLO la columna A (Fecha).
- */
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Carga de Movimientos</title>
+<style>
+  /* ============================================================
+     PALETA / BASE — estética nórdica, modo oscuro, minimalista
+     ============================================================ */
+  :root{
+    --bg:            #14161c;
+    --bg-soft:       #1b1e26;
+    --card:          #20232c;
+    --border:        #2c303b;
+    --text:          #eef0f4;
+    --text-dim:      #9aa0ab;
+    --accent:        #7c9cff;
+    --ingreso:       #34d399;
+    --ingreso-bg:    rgba(52,211,153,.12);
+    --egreso:        #fb7185;
+    --egreso-bg:     rgba(251,113,133,.12);
+    --retiro:        #fbbf24;
+    --retiro-bg:     rgba(251,191,36,.12);
+    --radius-lg:     22px;
+    --radius-md:     14px;
+    --radius-sm:     10px;
+  }
 
-// --------------------------------------------------------------------------
-// CONFIGURACIÓN
-// --------------------------------------------------------------------------
-const NOMBRE_HOJA_BD = "Base de Datos";
-const FILA_LIMITE_RESERVADA = 500; // mismo límite que usa el resto del sistema
+  *{ box-sizing:border-box; }
 
-// Índices de columna (1 = A, 2 = B, ...) dentro de "Base de Datos"
-const COL = {
-  FECHA: 1,
-  UNIDAD: 2,
-  ORIGEN: 3,
-  TIPO: 4,
-  CATEGORIA: 5,
-  DETALLE: 6,
-  MONTO: 7
+  html,body{
+    margin:0; padding:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  .page{
+    min-height:100vh;
+    display:flex;
+    justify-content:center;
+    padding:28px 16px 60px;
+  }
+
+  .card{
+    width:100%;
+    max-width:460px;
+    background:var(--card);
+    border:1px solid var(--border);
+    border-radius:var(--radius-lg);
+    padding:24px 20px 28px;
+  }
+
+  header{ margin-bottom:22px; text-align:center; }
+  header .logo{ font-size:26px; margin-bottom:6px; }
+  header h1{ font-size:18px; margin:0 0 4px; font-weight:600; letter-spacing:.2px; }
+  header p{ margin:0; font-size:12.5px; color:var(--text-dim); }
+
+  label{
+    display:block;
+    font-size:12.5px;
+    color:var(--text-dim);
+    margin:18px 0 8px;
+    font-weight:600;
+    letter-spacing:.3px;
+    text-transform:uppercase;
+  }
+  label.first{ margin-top:0; }
+
+  input[type=date],
+  input[type=text],
+  input[type=number],
+  select{
+    width:100%;
+    background:var(--bg-soft);
+    border:1px solid var(--border);
+    color:var(--text);
+    font-size:16px;                 /* 16px = evita el zoom automático en iOS */
+    padding:14px 14px;
+    border-radius:var(--radius-md);
+    outline:none;
+    transition:border-color .15s ease, box-shadow .15s ease;
+    -webkit-appearance:none;
+    appearance:none;
+  }
+  input::placeholder{ color:#666b78; }
+  input:focus, select:focus{
+    border-color:var(--accent);
+    box-shadow:0 0 0 3px rgba(124,156,255,.18);
+  }
+
+  select{
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa0ab' stroke-width='2'><path d='M6 9l6 6 6-6'/></svg>");
+    background-repeat:no-repeat;
+    background-position:right 14px center;
+    background-size:18px;
+    padding-right:40px;
+  }
+
+  /* Selector de Tipo de Movimiento como pills grandes táctiles */
+  .pill-group{
+    display:grid;
+    grid-template-columns:1fr 1fr 1fr;
+    gap:8px;
+  }
+  .pill{
+    border:1.5px solid var(--border);
+    background:var(--bg-soft);
+    color:var(--text-dim);
+    border-radius:var(--radius-sm);
+    padding:13px 6px;
+    font-size:13px;
+    font-weight:600;
+    text-align:center;
+    cursor:pointer;
+    user-select:none;
+    transition:all .15s ease;
+  }
+  .pill.active[data-tipo="Ingreso"]{ background:var(--ingreso-bg); border-color:var(--ingreso); color:var(--ingreso); }
+  .pill.active[data-tipo="Egreso"]{ background:var(--egreso-bg); border-color:var(--egreso); color:var(--egreso); }
+  .pill.active[data-tipo="Retiro de Socio"]{ background:var(--retiro-bg); border-color:var(--retiro); color:var(--retiro); }
+
+  /* Monto con signo grande dinámico */
+  .monto-wrap{ position:relative; }
+  .monto-signo{
+    position:absolute;
+    left:14px; top:50%; transform:translateY(-50%);
+    font-size:18px; font-weight:700;
+    color:var(--text-dim);
+    pointer-events:none;
+  }
+  .monto-wrap input{ padding-left:34px; font-weight:600; }
+
+  .hint{ font-size:11.5px; color:var(--text-dim); margin-top:6px; line-height:1.4; }
+
+  /* Checkbox de financiamiento */
+  .fin-toggle{
+    display:flex; align-items:center; gap:10px;
+    background:var(--bg-soft);
+    border:1px solid var(--border);
+    border-radius:var(--radius-md);
+    padding:14px;
+    margin-top:20px;
+    cursor:pointer;
+  }
+  .fin-toggle input{ width:auto; accent-color:var(--accent); width:20px; height:20px; flex:none; }
+  .fin-toggle span{ font-size:13.5px; color:var(--text); }
+
+  #panelFinanciamiento{
+    display:none;
+    margin-top:10px;
+    padding:14px;
+    border:1px dashed var(--border);
+    border-radius:var(--radius-md);
+    background:rgba(124,156,255,.06);
+  }
+  #panelFinanciamiento.visible{ display:block; }
+
+  /* Botón enviar */
+  .btn-submit{
+    width:100%;
+    margin-top:26px;
+    padding:16px;
+    border:none;
+    border-radius:var(--radius-md);
+    background:var(--accent);
+    color:#0d0f14;
+    font-size:15.5px;
+    font-weight:700;
+    letter-spacing:.2px;
+    cursor:pointer;
+    transition:transform .1s ease, opacity .15s ease;
+  }
+  .btn-submit:active{ transform:scale(.98); }
+  .btn-submit:disabled{ opacity:.55; cursor:default; }
+
+  .error-box{
+    display:none;
+    margin-top:14px;
+    padding:12px 14px;
+    border-radius:var(--radius-sm);
+    background:var(--egreso-bg);
+    border:1px solid var(--egreso);
+    color:var(--egreso);
+    font-size:13px;
+  }
+  .error-box.visible{ display:block; }
+
+  /* Overlay de carga / éxito */
+  .overlay{
+    position:fixed; inset:0;
+    background:rgba(10,11,14,.72);
+    backdrop-filter:blur(3px);
+    display:none;
+    align-items:center;
+    justify-content:center;
+    z-index:50;
+  }
+  .overlay.visible{ display:flex; }
+  .overlay-card{
+    background:var(--card);
+    border:1px solid var(--border);
+    border-radius:var(--radius-lg);
+    padding:32px 28px;
+    text-align:center;
+    max-width:280px;
+  }
+  .spinner{
+    width:38px; height:38px;
+    border:3px solid var(--border);
+    border-top-color:var(--accent);
+    border-radius:50%;
+    margin:0 auto 16px;
+    animation:spin .8s linear infinite;
+  }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+  .check{
+    width:52px; height:52px;
+    border-radius:50%;
+    background:var(--ingreso-bg);
+    color:var(--ingreso);
+    display:flex; align-items:center; justify-content:center;
+    margin:0 auto 16px;
+    font-size:26px;
+  }
+  .overlay-card p{ margin:0; font-size:14.5px; font-weight:600; }
+  .overlay-card span{ display:block; margin-top:6px; font-size:12px; color:var(--text-dim); font-weight:400; }
+</style>
+</head>
+<body>
+
+<div class="page">
+  <div class="card">
+    <header>
+      <div class="logo">💸</div>
+      <h1>Carga de Movimiento</h1>
+      <p>Finanzas Try · Uber · Hotel</p>
+    </header>
+
+    <form id="form">
+
+      <label class="first">Tipo de Movimiento</label>
+      <div class="pill-group" id="pillTipo">
+        <div class="pill" data-tipo="Ingreso">Ingreso</div>
+        <div class="pill" data-tipo="Egreso">Egreso</div>
+        <div class="pill" data-tipo="Retiro de Socio">Retiro Socio</div>
+      </div>
+
+      <label>Fecha</label>
+      <input type="date" id="fecha" required>
+
+      <label>Unidad de Negocio</label>
+      <select id="unidad" required>
+        <option value="">Elegí una unidad</option>
+        <option>UBER</option>
+        <option>TRY</option>
+        <option>HOTEL</option>
+        <option>SOCIOS</option>
+      </select>
+
+      <label>Categoría</label>
+      <select id="categoria" required>
+        <option value="">Elegí primero el Tipo de Movimiento</option>
+      </select>
+
+      <label>Origen / Destino de Fondos</label>
+      <select id="origen" required>
+        <option value="">Elegí una opción</option>
+      </select>
+
+      <label>Detalle / Notas</label>
+      <input type="text" id="detalle" placeholder="Ej: pago proveedor, alquiler julio...">
+
+      <label>Monto</label>
+      <div class="monto-wrap">
+        <span class="monto-signo" id="montoSigno">$</span>
+        <input type="number" id="monto" min="0" step="0.01" placeholder="0.00" required>
+      </div>
+      <div class="hint">Cargá siempre el monto en positivo — el signo y el reporte se calculan solos.</div>
+
+      <div class="fin-toggle" id="finToggleWrap">
+        <input type="checkbox" id="finCheckbox">
+        <span>¿Es financiamiento entre empresas? (otra unidad puso la plata)</span>
+      </div>
+
+      <div id="panelFinanciamiento">
+        <label class="first">¿Qué unidad de negocio puso la plata realmente?</label>
+        <select id="unidadPaga">
+          <option value="">Elegí quién financió</option>
+        </select>
+        <div class="hint">
+          Se van a crear <b>dos</b> movimientos: el gasto real en la unidad que elegiste arriba,
+          y un Egreso espejo en "Transferencia interna entre empresas" para la unidad que puso la plata.
+        </div>
+      </div>
+
+      <div class="error-box" id="errorBox"></div>
+
+      <button type="submit" class="btn-submit" id="btnSubmit">Registrar movimiento</button>
+    </form>
+  </div>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="overlay-card" id="overlayCard">
+    <div class="spinner" id="spinner"></div>
+    <p id="overlayTexto">Guardando movimiento…</p>
+    <span id="overlaySub">Un segundo, no cierres esta pantalla.</span>
+  </div>
+</div>
+
+<script>
+/* ==============================================================
+   DATOS DE REFERENCIA (coinciden con la pestaña "Configuracion")
+   Si agregás categorías u orígenes nuevos allá, sumalos acá también.
+   ============================================================== */
+const CATEGORIAS = {
+  "Ingreso": ["Alquiler Directo", "Alquiler Plataforma", "Viajes Uber", "Alojamiento Hotel"],
+  "Egreso": [
+    "Mantenimiento y Repuestos", "Seguros y Patentes", "Combustible",
+    "Impuestos y Comisiones", "Servicios (Luz, Internet)", "Sueldos / Limpieza",
+    "Honorarios", "Alquiler oficina", "Transferencia interna entre empresas"
+  ],
+  "Retiro de Socio": ["Retiro de Socio"]
 };
 
-const UNIDADES_VALIDAS = ["UBER", "TRY", "HOTEL", "SOCIOS"];
-const TIPOS_VALIDOS = ["Ingreso", "Egreso", "Retiro de Socio"];
+const ORIGENES_GENERALES = [
+  "Transferencia", "Efectivo", "Cuenta Bancaria", "Mercado Pago",
+  "Plataforma Rent Car", "Caja Física Hotel", "Caja Física TRY / UBER"
+];
 const ORIGENES_SOCIOS = ["Efectivo - Cecilia", "Efectivo - Diego", "Efectivo - Mauricio", "Efectivo - Nino"];
-const CATEGORIA_TRANSFERENCIA_INTERNA = "Transferencia interna entre empresas";
-const CATEGORIA_RETIRO_SOCIO = "Retiro de Socio";
+const UNIDADES = ["UBER", "TRY", "HOTEL", "SOCIOS"];
 
-// --------------------------------------------------------------------------
-// PUNTO DE ENTRADA DE LA WEB APP
-// --------------------------------------------------------------------------
-function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Carga de Movimientos · Finanzas')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+let tipoActual = "";
+
+const elPillTipo   = document.getElementById('pillTipo');
+const elCategoria  = document.getElementById('categoria');
+const elOrigen     = document.getElementById('origen');
+const elUnidad     = document.getElementById('unidad');
+const elMonto      = document.getElementById('monto');
+const elMontoSigno = document.getElementById('montoSigno');
+const elFinWrap    = document.getElementById('finToggleWrap');
+const elFinCheck   = document.getElementById('finCheckbox');
+const elFinPanel   = document.getElementById('panelFinanciamiento');
+const elUnidadPaga = document.getElementById('unidadPaga');
+const elErrorBox   = document.getElementById('errorBox');
+const elForm       = document.getElementById('form');
+const elBtn        = document.getElementById('btnSubmit');
+
+// Fecha de hoy por defecto
+document.getElementById('fecha').valueAsDate = new Date();
+
+// Llenar el select de Origen/Destino con todas las opciones generales
+function poblarOrigenes(soloSocios){
+  var lista = soloSocios ? ORIGENES_SOCIOS : ORIGENES_GENERALES.concat(ORIGENES_SOCIOS);
+  elOrigen.innerHTML = '<option value="">Elegí una opción</option>' +
+    lista.map(function(o){ return '<option>' + o + '</option>'; }).join('');
+}
+poblarOrigenes(false);
+
+// --------------------------------------------------------------
+// Selección de Tipo de Movimiento (pills)
+// --------------------------------------------------------------
+elPillTipo.addEventListener('click', function(e){
+  var pill = e.target.closest('.pill');
+  if (!pill) return;
+  tipoActual = pill.getAttribute('data-tipo');
+
+  Array.prototype.forEach.call(elPillTipo.children, function(p){
+    p.classList.toggle('active', p === pill);
+  });
+
+  // Categorías dinámicas según el tipo elegido
+  var opciones = CATEGORIAS[tipoActual] || [];
+  elCategoria.innerHTML = opciones.map(function(c){ return '<option>' + c + '</option>'; }).join('');
+
+  // Signo visual del monto
+  if (tipoActual === "Ingreso"){ elMontoSigno.textContent = "+"; elMontoSigno.style.color = "var(--ingreso)"; }
+  else if (tipoActual === "Egreso"){ elMontoSigno.textContent = "−"; elMontoSigno.style.color = "var(--egreso)"; }
+  else { elMontoSigno.textContent = "−"; elMontoSigno.style.color = "var(--retiro)"; }
+
+  // Reglas especiales de "Retiro de Socio": categoría bloqueada + origen forzado a un socio
+  if (tipoActual === "Retiro de Socio"){
+    elCategoria.disabled = true;
+    poblarOrigenes(true);
+  } else {
+    elCategoria.disabled = false;
+    poblarOrigenes(false);
+  }
+
+  // El checkbox de financiamiento entre empresas solo aplica a Egresos
+  if (tipoActual === "Egreso"){
+    elFinWrap.style.display = "flex";
+  } else {
+    elFinWrap.style.display = "none";
+    elFinCheck.checked = false;
+    elFinPanel.classList.remove('visible');
+  }
+});
+
+// --------------------------------------------------------------
+// Checkbox "¿Es financiamiento entre empresas?"
+// --------------------------------------------------------------
+elFinCheck.addEventListener('change', function(){
+  elFinPanel.classList.toggle('visible', elFinCheck.checked);
+  actualizarOpcionesUnidadPaga();
+});
+elUnidad.addEventListener('change', actualizarOpcionesUnidadPaga);
+
+function actualizarOpcionesUnidadPaga(){
+  var otras = UNIDADES.filter(function(u){ return u !== elUnidad.value; });
+  elUnidadPaga.innerHTML = '<option value="">Elegí quién financió</option>' +
+    otras.map(function(u){ return '<option>' + u + '</option>'; }).join('');
 }
 
-// --------------------------------------------------------------------------
-// FUNCIÓN PRINCIPAL: registra un movimiento (y, si corresponde, su fila
-// espejo de financiamiento entre empresas) en "Base de Datos".
-//
-// `datos` llega desde el HTML con esta forma:
-// {
-//   fecha: "2026-07-13",           // string yyyy-mm-dd (input type=date)
-//   unidad: "TRY",
-//   origen: "Transferencia",
-//   tipo: "Egreso",                // Ingreso | Egreso | Retiro de Socio
-//   categoria: "Alquiler oficina",
-//   detalle: "Pago alquiler julio",
-//   monto: 150000,
-//   financiamiento: {              // opcional, solo si tipo === "Egreso"
-//     activo: true,
-//     unidadPaga: "UBER"
-//   }
-// }
-// --------------------------------------------------------------------------
-function registrarMovimiento(datos) {
-  // LockService evita que dos cargas simultáneas (dos socios a la vez)
-  // pisen la misma fila libre.
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+// --------------------------------------------------------------
+// Envío del formulario
+// --------------------------------------------------------------
+elForm.addEventListener('submit', function(e){
+  e.preventDefault();
+  ocultarError();
 
-  try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet(); // script incrustado en la planilla
-    var sheet = ss.getSheetByName(NOMBRE_HOJA_BD);
-    if (!sheet) {
-      throw new Error('No se encontró la pestaña "' + NOMBRE_HOJA_BD + '".');
+  if (!tipoActual){
+    return mostrarError("Elegí un Tipo de Movimiento (Ingreso, Egreso o Retiro de Socio).");
+  }
+
+  var datos = {
+    fecha: document.getElementById('fecha').value,
+    unidad: elUnidad.value,
+    origen: elOrigen.value,
+    tipo: tipoActual,
+    categoria: elCategoria.value,
+    detalle: document.getElementById('detalle').value,
+    monto: elMonto.value,
+    financiamiento: {
+      activo: tipoActual === "Egreso" && elFinCheck.checked,
+      unidadPaga: elUnidadPaga.value
     }
+  };
 
-    validarDatos(datos);
+  if (!datos.unidad)   return mostrarError("Elegí la Unidad de Negocio.");
+  if (!datos.origen)   return mostrarError("Elegí el Origen/Destino de Fondos.");
+  if (!datos.categoria) return mostrarError("Elegí una Categoría.");
+  if (!datos.monto || Number(datos.monto) <= 0) return mostrarError("Cargá un Monto válido, mayor a 0.");
+  if (datos.financiamiento.activo && !datos.financiamiento.unidadPaga){
+    return mostrarError("Elegí qué unidad de negocio puso la plata realmente.");
+  }
 
-    var fila = obtenerProximaFilaLibre(sheet);
-    escribirFila(
-      sheet, fila,
-      datos.fecha, datos.unidad, datos.origen,
-      datos.tipo, datos.categoria, datos.detalle, datos.monto
-    );
+  mostrarCargando();
+  elBtn.disabled = true;
 
-    var filasEscritas = [fila];
-
-    // ------------------------------------------------------------------
-    // Financiamiento entre empresas: genera la fila espejo para que las
-    // cajas queden balanceadas (ver explicación en el HTML / prompt).
-    // ------------------------------------------------------------------
-    if (datos.tipo === "Egreso" && datos.financiamiento && datos.financiamiento.activo) {
-      var unidadPaga = datos.financiamiento.unidadPaga;
-      if (!unidadPaga || UNIDADES_VALIDAS.indexOf(unidadPaga) === -1) {
-        throw new Error("Elegí qué unidad de negocio puso la plata realmente.");
+  google.script.run
+    .withSuccessHandler(function(resp){
+      elBtn.disabled = false;
+      if (resp && resp.ok){
+        mostrarExito();
+      } else {
+        ocultarOverlay();
+        mostrarError((resp && resp.error) || "No se pudo registrar el movimiento.");
       }
-      if (unidadPaga === datos.unidad) {
-        throw new Error("La unidad que paga y la unidad que recibe no pueden ser la misma.");
-      }
+    })
+    .withFailureHandler(function(err){
+      elBtn.disabled = false;
+      ocultarOverlay();
+      mostrarError(err.message || "Error de conexión con la planilla.");
+    })
+    .registrarMovimiento(datos);
+});
 
-      var filaEspejo = fila + 1;
-      var origenEspejo = "Transferencia " + unidadPaga;
-      var detalleEspejo = "Financiamiento a " + datos.unidad + ": " + (datos.detalle || datos.categoria);
-
-      escribirFila(
-        sheet, filaEspejo,
-        datos.fecha, unidadPaga, origenEspejo,
-        "Egreso", CATEGORIA_TRANSFERENCIA_INTERNA, detalleEspejo, datos.monto
-      );
-      filasEscritas.push(filaEspejo);
-    }
-
-    SpreadsheetApp.flush();
-    return { ok: true, filas: filasEscritas };
-
-  } catch (err) {
-    return { ok: false, error: err.message };
-  } finally {
-    lock.releaseLock();
-  }
+function mostrarError(msg){
+  elErrorBox.textContent = msg;
+  elErrorBox.classList.add('visible');
+}
+function ocultarError(){
+  elErrorBox.classList.remove('visible');
 }
 
-// --------------------------------------------------------------------------
-// VALIDACIÓN (defensa server-side; el HTML ya valida antes de enviar, pero
-// nunca hay que confiar solo en el cliente).
-// --------------------------------------------------------------------------
-function validarDatos(datos) {
-  if (!datos) throw new Error("No llegaron datos del formulario.");
-  if (!datos.fecha) throw new Error("Falta la fecha.");
-  if (UNIDADES_VALIDAS.indexOf(datos.unidad) === -1) {
-    throw new Error("Unidad de Negocio inválida.");
-  }
-  if (!datos.origen) throw new Error("Falta el Origen/Destino de Fondos.");
-  if (TIPOS_VALIDOS.indexOf(datos.tipo) === -1) {
-    throw new Error("Tipo de Movimiento inválido.");
-  }
-  if (!datos.categoria) throw new Error("Falta la Categoría.");
-
-  var monto = Number(datos.monto);
-  if (!monto || isNaN(monto) || monto <= 0) {
-    throw new Error("El Monto debe ser un número positivo.");
-  }
-
-  // Reglas específicas de "Retiro de Socio": categoría fija + origen forzado
-  // a la caja de un socio puntual.
-  if (datos.tipo === CATEGORIA_RETIRO_SOCIO) {
-    if (datos.categoria !== CATEGORIA_RETIRO_SOCIO) {
-      throw new Error('Para "Retiro de Socio" la categoría debe ser "Retiro de Socio".');
-    }
-    if (ORIGENES_SOCIOS.indexOf(datos.origen) === -1) {
-      throw new Error("Para Retiro de Socio, el Origen/Destino debe ser el efectivo de un socio (Cecilia, Diego, Mauricio o Nino).");
-    }
-  }
+function mostrarCargando(){
+  document.getElementById('spinner').style.display = 'block';
+  document.getElementById('overlayCard').innerHTML =
+    '<div class="spinner"></div><p>Guardando movimiento…</p><span>Un segundo, no cierres esta pantalla.</span>';
+  document.getElementById('overlay').classList.add('visible');
 }
 
-// --------------------------------------------------------------------------
-// Busca la primera fila realmente libre mirando SOLO la columna Fecha (A),
-// dentro del rango reservado del template (2 a 500). Si esas 500 filas ya
-// se llenaron, sigue agregando después de la última fila real de la hoja.
-// --------------------------------------------------------------------------
-function obtenerProximaFilaLibre(sheet) {
-  var valoresFecha = sheet.getRange(2, COL.FECHA, FILA_LIMITE_RESERVADA - 1, 1).getValues();
-  for (var i = 0; i < valoresFecha.length; i++) {
-    if (valoresFecha[i][0] === "" || valoresFecha[i][0] === null) {
-      return i + 2; // +2 porque la fila 1 es encabezado y el array arranca en 0
-    }
-  }
-  // Las 500 filas reservadas están completas: seguimos después de la última
-  // fila con datos reales de la hoja (caso límite, poco común).
-  return sheet.getLastRow() + 1;
+function mostrarExito(){
+  document.getElementById('overlayCard').innerHTML =
+    '<div class="check">✓</div><p>¡Movimiento registrado con éxito!</p><span>Ya podés cargar el siguiente.</span>';
+  setTimeout(function(){
+    ocultarOverlay();
+    reiniciarFormulario();
+  }, 1400);
 }
 
-// --------------------------------------------------------------------------
-// Escribe una fila completa en "Base de Datos". El Monto siempre se guarda
-// en positivo (Math.abs): la fórmula de la columna H ("Monto Firmado") y la
-// tabla dinámica de RESUMEN MENSUAL son las que aplican el signo según el
-// Tipo de Movimiento — acá no hay que tocar signos manualmente.
-// --------------------------------------------------------------------------
-function escribirFila(sheet, fila, fechaTexto, unidad, origen, tipo, categoria, detalle, monto) {
-  var partesFecha = fechaTexto.split("-"); // "2026-07-13" -> [2026, 07, 13]
-  var fecha = new Date(Number(partesFecha[0]), Number(partesFecha[1]) - 1, Number(partesFecha[2]));
-
-  sheet.getRange(fila, COL.FECHA).setValue(fecha).setNumberFormat("dd/mm/yyyy");
-  sheet.getRange(fila, COL.UNIDAD).setValue(unidad);
-  sheet.getRange(fila, COL.ORIGEN).setValue(origen);
-  sheet.getRange(fila, COL.TIPO).setValue(tipo);
-  sheet.getRange(fila, COL.CATEGORIA).setValue(categoria);
-  sheet.getRange(fila, COL.DETALLE).setValue(detalle || "");
-  sheet.getRange(fila, COL.MONTO).setValue(Math.abs(Number(monto))).setNumberFormat("$#,##0.00");
+function ocultarOverlay(){
+  document.getElementById('overlay').classList.remove('visible');
 }
+
+function reiniciarFormulario(){
+  elForm.reset();
+  document.getElementById('fecha').valueAsDate = new Date();
+  tipoActual = "";
+  Array.prototype.forEach.call(elPillTipo.children, function(p){ p.classList.remove('active'); });
+  elCategoria.innerHTML = '<option value="">Elegí primero el Tipo de Movimiento</option>';
+  elCategoria.disabled = false;
+  poblarOrigenes(false);
+  elFinWrap.style.display = "none";
+  elFinPanel.classList.remove('visible');
+  elMontoSigno.textContent = "$";
+  elMontoSigno.style.color = "var(--text-dim)";
+}
+</script>
+</body>
+</html>
