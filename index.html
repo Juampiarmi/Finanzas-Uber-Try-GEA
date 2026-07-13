@@ -1,0 +1,207 @@
+/**
+ * ==========================================================================
+ *  WEB APP DE CARGA DE MOVIMIENTOS - "Finanzas Try-Uber-Hotel"
+ * ==========================================================================
+ * Cómo instalar:
+ *  1. Abrí la planilla "Finanzas Try-Uber-Hotel".
+ *  2. Extensiones > Apps Script.
+ *  3. Si ya tenés un archivo Codigo.gs con otras funciones, podés pegar esto
+ *     en un archivo NUEVO (Archivo > Nuevo > Script) para no pisar nada.
+ *  4. Creá también el archivo Index.html (Archivo > Nuevo > Html) y pegá el
+ *     contenido de Index.html que te mandé junto con este archivo.
+ *  5. Implementar > Nueva implementación > Tipo: Aplicación web.
+ *     - Ejecutar como: Yo (tu cuenta).
+ *     - Quién tiene acceso: elegí "Cualquier usuario con el enlace" (o
+ *       restringilo a tu organización) para que los socios puedan entrar
+ *       sin loguearse con una cuenta de Google autorizada individualmente.
+ *  6. Te va a dar una URL — esa es el link que le pasás a los socios y a tu
+ *     novia para cargar movimientos desde el celular.
+ *
+ * IMPORTANTE sobre la columna oculta "Monto Firmado" (columna H):
+ *  Este script escribe SIEMPRE en una fila específica dentro del rango
+ *  reservado (fila 2 a 500), nunca usa appendRow(). Esto es a propósito:
+ *  la columna H ya tiene fórmulas precargadas hasta la fila 500 (para que
+ *  el signo se calcule solo), y appendRow() se confunde con esas fórmulas
+ *  y termina escribiendo mucho más abajo de lo que corresponde. Por eso
+ *  buscamos la próxima fila libre mirando SOLO la columna A (Fecha).
+ */
+
+// --------------------------------------------------------------------------
+// CONFIGURACIÓN
+// --------------------------------------------------------------------------
+const NOMBRE_HOJA_BD = "Base de Datos";
+const FILA_LIMITE_RESERVADA = 500; // mismo límite que usa el resto del sistema
+
+// Índices de columna (1 = A, 2 = B, ...) dentro de "Base de Datos"
+const COL = {
+  FECHA: 1,
+  UNIDAD: 2,
+  ORIGEN: 3,
+  TIPO: 4,
+  CATEGORIA: 5,
+  DETALLE: 6,
+  MONTO: 7
+};
+
+const UNIDADES_VALIDAS = ["UBER", "TRY", "HOTEL", "SOCIOS"];
+const TIPOS_VALIDOS = ["Ingreso", "Egreso", "Retiro de Socio"];
+const ORIGENES_SOCIOS = ["Efectivo - Cecilia", "Efectivo - Diego", "Efectivo - Mauricio", "Efectivo - Nino"];
+const CATEGORIA_TRANSFERENCIA_INTERNA = "Transferencia interna entre empresas";
+const CATEGORIA_RETIRO_SOCIO = "Retiro de Socio";
+
+// --------------------------------------------------------------------------
+// PUNTO DE ENTRADA DE LA WEB APP
+// --------------------------------------------------------------------------
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('Carga de Movimientos · Finanzas')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+// --------------------------------------------------------------------------
+// FUNCIÓN PRINCIPAL: registra un movimiento (y, si corresponde, su fila
+// espejo de financiamiento entre empresas) en "Base de Datos".
+//
+// `datos` llega desde el HTML con esta forma:
+// {
+//   fecha: "2026-07-13",           // string yyyy-mm-dd (input type=date)
+//   unidad: "TRY",
+//   origen: "Transferencia",
+//   tipo: "Egreso",                // Ingreso | Egreso | Retiro de Socio
+//   categoria: "Alquiler oficina",
+//   detalle: "Pago alquiler julio",
+//   monto: 150000,
+//   financiamiento: {              // opcional, solo si tipo === "Egreso"
+//     activo: true,
+//     unidadPaga: "UBER"
+//   }
+// }
+// --------------------------------------------------------------------------
+function registrarMovimiento(datos) {
+  // LockService evita que dos cargas simultáneas (dos socios a la vez)
+  // pisen la misma fila libre.
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet(); // script incrustado en la planilla
+    var sheet = ss.getSheetByName(NOMBRE_HOJA_BD);
+    if (!sheet) {
+      throw new Error('No se encontró la pestaña "' + NOMBRE_HOJA_BD + '".');
+    }
+
+    validarDatos(datos);
+
+    var fila = obtenerProximaFilaLibre(sheet);
+    escribirFila(
+      sheet, fila,
+      datos.fecha, datos.unidad, datos.origen,
+      datos.tipo, datos.categoria, datos.detalle, datos.monto
+    );
+
+    var filasEscritas = [fila];
+
+    // ------------------------------------------------------------------
+    // Financiamiento entre empresas: genera la fila espejo para que las
+    // cajas queden balanceadas (ver explicación en el HTML / prompt).
+    // ------------------------------------------------------------------
+    if (datos.tipo === "Egreso" && datos.financiamiento && datos.financiamiento.activo) {
+      var unidadPaga = datos.financiamiento.unidadPaga;
+      if (!unidadPaga || UNIDADES_VALIDAS.indexOf(unidadPaga) === -1) {
+        throw new Error("Elegí qué unidad de negocio puso la plata realmente.");
+      }
+      if (unidadPaga === datos.unidad) {
+        throw new Error("La unidad que paga y la unidad que recibe no pueden ser la misma.");
+      }
+
+      var filaEspejo = fila + 1;
+      var origenEspejo = "Transferencia " + unidadPaga;
+      var detalleEspejo = "Financiamiento a " + datos.unidad + ": " + (datos.detalle || datos.categoria);
+
+      escribirFila(
+        sheet, filaEspejo,
+        datos.fecha, unidadPaga, origenEspejo,
+        "Egreso", CATEGORIA_TRANSFERENCIA_INTERNA, detalleEspejo, datos.monto
+      );
+      filasEscritas.push(filaEspejo);
+    }
+
+    SpreadsheetApp.flush();
+    return { ok: true, filas: filasEscritas };
+
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// --------------------------------------------------------------------------
+// VALIDACIÓN (defensa server-side; el HTML ya valida antes de enviar, pero
+// nunca hay que confiar solo en el cliente).
+// --------------------------------------------------------------------------
+function validarDatos(datos) {
+  if (!datos) throw new Error("No llegaron datos del formulario.");
+  if (!datos.fecha) throw new Error("Falta la fecha.");
+  if (UNIDADES_VALIDAS.indexOf(datos.unidad) === -1) {
+    throw new Error("Unidad de Negocio inválida.");
+  }
+  if (!datos.origen) throw new Error("Falta el Origen/Destino de Fondos.");
+  if (TIPOS_VALIDOS.indexOf(datos.tipo) === -1) {
+    throw new Error("Tipo de Movimiento inválido.");
+  }
+  if (!datos.categoria) throw new Error("Falta la Categoría.");
+
+  var monto = Number(datos.monto);
+  if (!monto || isNaN(monto) || monto <= 0) {
+    throw new Error("El Monto debe ser un número positivo.");
+  }
+
+  // Reglas específicas de "Retiro de Socio": categoría fija + origen forzado
+  // a la caja de un socio puntual.
+  if (datos.tipo === CATEGORIA_RETIRO_SOCIO) {
+    if (datos.categoria !== CATEGORIA_RETIRO_SOCIO) {
+      throw new Error('Para "Retiro de Socio" la categoría debe ser "Retiro de Socio".');
+    }
+    if (ORIGENES_SOCIOS.indexOf(datos.origen) === -1) {
+      throw new Error("Para Retiro de Socio, el Origen/Destino debe ser el efectivo de un socio (Cecilia, Diego, Mauricio o Nino).");
+    }
+  }
+}
+
+// --------------------------------------------------------------------------
+// Busca la primera fila realmente libre mirando SOLO la columna Fecha (A),
+// dentro del rango reservado del template (2 a 500). Si esas 500 filas ya
+// se llenaron, sigue agregando después de la última fila real de la hoja.
+// --------------------------------------------------------------------------
+function obtenerProximaFilaLibre(sheet) {
+  var valoresFecha = sheet.getRange(2, COL.FECHA, FILA_LIMITE_RESERVADA - 1, 1).getValues();
+  for (var i = 0; i < valoresFecha.length; i++) {
+    if (valoresFecha[i][0] === "" || valoresFecha[i][0] === null) {
+      return i + 2; // +2 porque la fila 1 es encabezado y el array arranca en 0
+    }
+  }
+  // Las 500 filas reservadas están completas: seguimos después de la última
+  // fila con datos reales de la hoja (caso límite, poco común).
+  return sheet.getLastRow() + 1;
+}
+
+// --------------------------------------------------------------------------
+// Escribe una fila completa en "Base de Datos". El Monto siempre se guarda
+// en positivo (Math.abs): la fórmula de la columna H ("Monto Firmado") y la
+// tabla dinámica de RESUMEN MENSUAL son las que aplican el signo según el
+// Tipo de Movimiento — acá no hay que tocar signos manualmente.
+// --------------------------------------------------------------------------
+function escribirFila(sheet, fila, fechaTexto, unidad, origen, tipo, categoria, detalle, monto) {
+  var partesFecha = fechaTexto.split("-"); // "2026-07-13" -> [2026, 07, 13]
+  var fecha = new Date(Number(partesFecha[0]), Number(partesFecha[1]) - 1, Number(partesFecha[2]));
+
+  sheet.getRange(fila, COL.FECHA).setValue(fecha).setNumberFormat("dd/mm/yyyy");
+  sheet.getRange(fila, COL.UNIDAD).setValue(unidad);
+  sheet.getRange(fila, COL.ORIGEN).setValue(origen);
+  sheet.getRange(fila, COL.TIPO).setValue(tipo);
+  sheet.getRange(fila, COL.CATEGORIA).setValue(categoria);
+  sheet.getRange(fila, COL.DETALLE).setValue(detalle || "");
+  sheet.getRange(fila, COL.MONTO).setValue(Math.abs(Number(monto))).setNumberFormat("$#,##0.00");
+}
